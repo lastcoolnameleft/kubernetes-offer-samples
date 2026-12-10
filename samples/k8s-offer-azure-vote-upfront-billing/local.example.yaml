@@ -1,0 +1,34 @@
+# Copy to .local/config.yaml and replace these example values.
+# Do not put credentials here. Authenticate to Azure and ACR separately.
+manifest:
+  applicationName: com.contoso.azurevotecustom
+  publisher: MicrosoftTest
+  registryServer: YOUR_ACR.azurecr.io
+
+# These are merged into the staged chart, not the tracked values.yaml.
+values:
+  global:
+    azure:
+      images:
+        frontend:
+          registry: YOUR_ACR.azurecr.io
+          image: azure-vote-custom-front
+          tag: dev
+
+# ARM parameter entries, emitted separately from the CPA bundle.
+# These do not set the defaults shown in the Marketplace portal.
+parameters:
+  createNewCluster:
+    value: false
+  clusterResourceName:
+    value: YOUR_EXISTING_AKS_CLUSTER
+  extensionResourceName:
+    value: upfrontbillingtest
+  location:
+    value: eastus
+  app-title:
+    value: Azure Vote Test
+  app-value1:
+    value: Cats
+  app-value2:
+    value: Dogs

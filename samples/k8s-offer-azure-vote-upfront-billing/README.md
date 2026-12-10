@@ -14,6 +14,123 @@ This sample demonstrates how to use custom meters in a Kubernetes application. T
 
 For more detail about custom meter and how it can be setup in the partner center, please refer to [documentation](https://learn.microsoft.com/en-us/partner-center/marketplace/azure-container-metered-billing#sample-custom-pricing-options)
 
+## Separate local testing from shared changes
+
+Keep personal Azure settings in `.local/config.yaml`, which Git ignores.
+Keep functional changes in the normal sample files. The
+[preparation helper](./tools/prepare_local.py) merges local overrides into a
+fresh `.local/build-*/bundle/` directory without changing the source files.
+It does not build images, deploy resources, publish bundles, or submit charges.
+
+### Set up personal configuration
+
+Run these commands from this sample directory. The helper requires
+[uv](https://docs.astral.sh/uv/) and Python 3.11 or later; uv resolves its
+declared PyYAML dependency separately from the voting application's dependencies.
+The first uv run needs package-index access. If Python 3.11 or later and PyYAML
+6.x are already installed in your environment, you can instead run
+`python3 tools/prepare_local.py`.
+
+```bash
+mkdir -p .local
+cp -n local.example.yaml .local/config.yaml
+```
+
+Edit `.local/config.yaml` using [local.example.yaml](./local.example.yaml) as
+the reference:
+
+* `manifest` overrides your application name, publisher, ACR registry, and other
+  existing manifest settings. Artifact paths cannot be overridden.
+* `values` recursively overrides Helm values, such as your frontend image
+  registry and tag. Mappings merge; scalar values and lists replace defaults.
+* `parameters` contains ARM parameter entries in `value` or Key Vault
+  `reference` form, with names matching
+  [mainTemplate.json](./mainTemplate.json).
+
+Do not store credentials in the configuration or image layers. Authenticate to
+Azure and ACR separately. Leave Marketplace-populated `DONOTMODIFY` values
+intact; the helper rejects overrides of these Helm placeholders and copies ARM
+templates unchanged.
+
+### Prepare and use a local build
+
+```bash
+uv run tools/prepare_local.py
+```
+
+The helper reports the exact generated paths. Each run creates a new build so
+old files and previous CPA outputs cannot contaminate the next bundle.
+Parameters are written beside, not inside, the bundle:
+
+```text
+.local/
+  config.yaml
+  build-<unique-id>/
+    parameters.json
+    bundle/
+      manifest.yaml
+      mainTemplate.json
+      createUIDefinition.json
+      azure-vote-custom/
+```
+
+Use the reported `bundle` directory as `/data` when running CPA, rather than
+mounting the sample root. It contains only the referenced chart, templates, and
+merged manifest. Local configuration and tooling are not copied into it;
+personal files such as `.local`, `.env`, and `*.local.*` inside the chart are
+also excluded. Generated files can still contain your environment identifiers:
+do not commit or distribute them as the portable sample.
+
+For a direct Helm test, install the generated chart:
+
+```bash
+helm upgrade --install upfront-test .local/build-<unique-id>/bundle/azure-vote-custom
+```
+
+Replace `<unique-id>` with the generated directory suffix. A direct Helm
+installation does not supply Marketplace identity or create a billable
+Marketplace extension. To test metering, use the Marketplace deployment flow.
+
+For a direct ARM deployment, supply the generated `parameters.json` to your
+deployment command. These parameters do not change Marketplace portal defaults
+and are not consumed by CPA. Runtime ARM `configurationSettings`, including the
+title and voting options, can override the chart's packaged values.
+
+### Files to edit and commit
+
+* Keep registry, publisher, test image tags, cluster names, and deployment
+  parameter values in `.local/config.yaml`, not in tracked defaults.
+* Commit new configuration keys and portable defaults in
+  [values.yaml](./azure-vote-custom/values.yaml), and their wiring in
+  [Helm templates](./azure-vote-custom/templates/).
+* Commit new ARM parameters and portal controls together in
+  [mainTemplate.json](./mainTemplate.json) and
+  [createUIDefinition.json](./createUIDefinition.json).
+* Commit billing behavior and API handling in
+  [main.py](./azure-vote-custom/src/main.py), UI changes in
+  [templates](./azure-vote-custom/src/templates/) and
+  [static assets](./azure-vote-custom/src/static/), and build/dependency changes
+  in [Dockerfile](./azure-vote-custom/src/Dockerfile) and
+  [requirements.txt](./azure-vote-custom/src/requirements.txt).
+* Keep any personal Docker Compose override under `.local/` and pass it
+  explicitly with Compose's `-f` option. Resolve its relative paths against the
+  base Compose file; it is not consumed by the preparation helper.
+
+Git ignore rules do not exclude files from Docker build contexts or Helm
+packages. Keep the voting image build context at
+[azure-vote-custom/src](./azure-vote-custom/src/), outside `.local/`.
+Do not use the sample root as a Docker build context.
+
+Check `git status --short` and the staged diff before committing. Personal
+configuration and generated builds should not appear. Do not use
+`assume-unchanged` or `skip-worktree` on functional files.
+
+To run the preparation helper's tests:
+
+```bash
+uv run --with pytest --with 'PyYAML>=6.0.2,<7' python -m pytest tools/test_prepare_local.py
+```
+
 ## Planned annual-fee proof of concept
 
 The current implementation only demonstrates per-vote metering. The annual
@@ -157,7 +274,9 @@ Sources for the constraints above:
 
 ## How it works
 
-To submit usage data to Azure Commerce Metering API, you need to add the following information in the [values.yaml](./azure-vote-custom/values.yaml) file:
+The following Marketplace-populated values are already defined in
+[values.yaml](./azure-vote-custom/values.yaml). Leave their `DONOTMODIFY`
+placeholders unchanged; Azure supplies the deployment-specific values:
 
 ```yaml
 global:
