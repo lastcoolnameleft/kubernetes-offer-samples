@@ -19,7 +19,8 @@ def sample(tmp_path: Path) -> Path:
     (chart / "values.yaml").write_text(
         "replicaCount: 1\nglobal:\n  azure:\n"
         "    identity:\n      clientId: DONOTMODIFY\n"
-        "    images:\n      frontend:\n        registry: shared.example\n        tag: stable\n",
+        "    images:\n      frontend:\n        registry: shared.example\n        tag: stable\n"
+        "      billing:\n        registry: shared.example\n        tag: billing-stable\n",
         encoding="utf-8",
     )
     (chart / "Chart.yaml").write_text(
@@ -49,6 +50,7 @@ def test_given_overrides_when_prepared_then_only_staged_artifacts_change(sample:
         "manifest:\n  registryServer: personal.example\n"
         "values:\n  global:\n    azure:\n      images:\n"
         "        frontend:\n          registry: personal.example\n"
+        "        billing:\n          registry: billing.example\n          tag: billing-dev\n"
         "parameters:\n  clusterResourceName:\n    value: personal-cluster\n",
         encoding="utf-8",
     )
@@ -60,6 +62,9 @@ def test_given_overrides_when_prepared_then_only_staged_artifacts_change(sample:
     # Assert
     assert values["global"]["azure"]["images"]["frontend"] == {
         "registry": "personal.example", "tag": "stable",
+    }
+    assert values["global"]["azure"]["images"]["billing"] == {
+        "registry": "billing.example", "tag": "billing-dev",
     }
     assert values["global"]["azure"]["identity"]["clientId"] == "DONOTMODIFY"
     assert yaml.safe_load((build / "bundle/manifest.yaml").read_text())["registryServer"] == "personal.example"

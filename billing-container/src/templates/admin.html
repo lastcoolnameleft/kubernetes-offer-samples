@@ -1,0 +1,312 @@
+{% macro badge(state) -%}
+  <span class="badge badge-{{ state | lower }}">{{ state }}</span>
+{%- endmacro %}
+{% macro annual_details(charge) %}
+  <details class="event-details">
+    <summary>Request and response</summary>
+    <p>Request ID: <code>{{ charge.request_id }}</code></p>
+    <p>Usage-event ID: <code>{{ charge.usage_event_id or "Not confirmed" }}</code></p>
+    <h4>Original deployment and request</h4>
+    <pre>{{ charge.payload | tojson(indent=2) }}</pre>
+    <h4>Submission response</h4>
+    <pre>{{ charge.response or "Not received" }}</pre>
+  </details>
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ tabs[active_tab] }} | Billing admin</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <div>
+        <h1>Billing admin</h1>
+        <p class="muted">Usage queue, submission outcomes, and annual billing.</p>
+      </div>
+      <a class="button secondary" href="{{ url_for('index', tab=active_tab) }}">Refresh status</a>
+    </header>
+    {% if simulation %}
+      <p class="notice" role="status"><strong>LOCAL SIMULATION ONLY.</strong>
+        No Azure credentials or real Marketplace charges. Records are stored in local Redis and Azurite.
+        {% if vote_period_seconds < 3600 %}
+          Shortened clock: {{ vote_period_seconds }}-second per-vote test periods.
+          Annual coverage and the 24-hour submission window are not accelerated.
+        {% endif %}</p>
+    {% endif %}
+    {% for message in get_flashed_messages() %}
+      <p class="notice" role="status">{{ message }}</p>
+    {% endfor %}
+    <nav class="tabs" aria-label="Billing admin sections">
+      {% for key, label in tabs.items() %}
+        <a href="{{ url_for('index', tab=key) }}" {% if active_tab == key %}aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <p class="snapshot">Snapshot: <time datetime="{{ refreshed_at }}">{{ refreshed_at | utc }}</time>.
+      Refresh to see changes. The worker checks completed periods every {{ vote_poll_seconds }} seconds.</p>
+    {% if error %}
+      <section>
+        <h2>Billing state unavailable</h2>
+        <p class="error" role="alert">{{ error }}</p>
+        <p><a href="{{ url_for('index', tab=active_tab) }}">Reload billing state</a></p>
+      </section>
+    {% elif settings %}
+      {% if active_tab == "queue" %}
+        <section>
+          <h2>Usage waiting for submission</h2>
+          <p>Per-vote usage is grouped by {{ (vote_period_seconds ~ "-second UTC-aligned test periods") if vote_period_seconds < 3600 else "UTC hour" }}.
+            Open periods are still collecting votes; completed periods are picked up automatically. Annual fees are
+            <a href="{{ url_for('index', tab='annual') }}">submitted manually</a>, not queued automatically.</p>
+          <div class="annual-status">
+            <div>
+              <strong>Annual fee</strong>
+              {% if records["live"] %}
+                {% set charge = records["live"][0] %}
+                {{ badge(charge.state) }}
+                {% if charge.state == "Accepted" and not eligible["live"] %}
+                  <span>Covered until {{ charge.coverage_end | utc }}.</span>
+                {% elif eligible["live"] %}
+                  <span>Previous coverage ended. Renewal requires manual submission.</span>
+                {% else %}
+                  <span>Review the original annual event before any further submission.</span>
+                {% endif %}
+              {% else %}
+                <span>Not queued. {{ "Ready for manual submission." if settings.live_enabled else "Annual API submissions are disabled." }}</span>
+              {% endif %}
+            </div>
+            <a href="{{ url_for('index', tab='annual') }}">Manage annual fee</a>
+          </div>
+          {% if vote_available %}
+            <div class="metrics" aria-label="Outstanding vote quantities">
+              <div class="metric"><span>Collecting this period</span><strong>{{ queue_totals.collecting }}</strong><small>votes, not yet eligible</small></div>
+              <div class="metric"><span>Ready to submit</span><strong>{{ queue_totals.ready }}</strong><small>votes in completed periods</small></div>
+              <div class="metric"><span>Awaiting confirmation</span><strong>{{ queue_totals.confirming }}</strong><small>votes reserved or unresolved</small></div>
+              <div class="metric"><span>Window expired</span><strong>{{ queue_totals.expired }}</strong><small>votes needing reconciliation</small></div>
+            </div>
+            {% if vote_queue %}
+              <div class="table-scroll" tabindex="0" role="region" aria-label="Outstanding usage periods">
+                <table>
+                  <caption>Outstanding usage periods, oldest first</caption>
+                  <thead><tr><th scope="col">Usage period starts</th><th scope="col">Votes</th><th scope="col">Status</th><th scope="col">Next step</th></tr></thead>
+                  <tbody>
+                    {% for event in vote_queue %}
+                      <tr>
+                        <td><time datetime="{{ event.hour_start }}">{{ event.hour_start | utc }}</time></td>
+                        <td class="quantity">{{ event.quantity }}</td>
+                        <td>{{ badge(event.state) }}</td>
+                        <td>
+                          {% if event.state == "Collecting" %}
+                            Period closes <time datetime="{{ event.hour_end }}">{{ event.hour_end | utc }}</time>.
+                          {% elif event.state == "Queued" %}
+                            Ready for the next worker poll.
+                          {% elif event.state == "Pending" %}
+                            Original event reserved; the worker may be submitting it.
+                          {% elif event.state == "Unresolved" %}
+                            Acceptance unknown. The worker retries the original event only.
+                          {% elif event.state == "Expired" %}
+                            The original 24-hour submission window has closed. Manual reconciliation required.
+                          {% else %}
+                            Review the original event in the submission log.
+                          {% endif %}
+                          {% if event.request_id %}<small>Request: <code>{{ event.request_id }}</code></small>{% endif %}
+                        </td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              <p class="muted">An unresolved event may already have been accepted by the API.
+                Queued usage is not proof that no charge was accepted. Check the
+                <a href="{{ url_for('index', tab='submissions') }}">submission log</a> for outcomes.</p>
+            {% else %}
+              <div class="empty-state"><h3>No usage waiting</h3>
+                <p>Cast votes to collect usage. Accepted, rejected, and expired events remain in the submission log.</p>
+                {% if simulation %}<a href="{{ url_for('index', tab='testing') }}">Seed a completed period in Local testing</a>{% endif %}
+              </div>
+            {% endif %}
+          {% else %}
+            <p class="notice">No Redis usage source is configured for this admin. Vote queue status is unavailable.</p>
+          {% endif %}
+        </section>
+      {% elif active_tab == "submissions" %}
+        <section>
+          <h2>Submission log</h2>
+          <p>Local durable records of original events and their latest outcomes, not an invoice or payment ledger.
+            Unresolved does not mean rejected. Retries reuse the same event rather than creating another row.</p>
+          <h3>Automatic per-vote billing</h3>
+          <p class="muted">Latest 24 reserved per-vote events, newest usage period first.
+            Pending means reserved, not confirmed sent. All times are UTC.</p>
+          {% if vote_records %}
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Per-vote submission log">
+              <table>
+                <caption>Per-vote submission outcomes</caption>
+                <thead><tr><th scope="col">Usage period starts</th><th scope="col">Quantity</th><th scope="col">Outcome</th><th scope="col">HTTP</th><th scope="col">Details</th></tr></thead>
+                <tbody>
+                  {% for event in vote_records %}
+                    <tr>
+                      <td><time datetime="{{ event.hour_start }}">{{ event.hour_start | utc }}</time></td>
+                      <td class="quantity">{{ event.quantity }}</td>
+                      <td>{{ badge(event.state) }}</td>
+                      <td>{{ event.http_status if event.http_status and event.http_status != "0" else "Not received" }}</td>
+                      <td>
+                        <details class="event-details">
+                          <summary>Request and response</summary>
+                          <p>Quantity: {{ event.quantity }}. Request ID: <code>{{ event.request_id }}</code></p>
+                          <p>Usage-event ID: <code>{{ event.usage_event_id or "Not confirmed" }}</code></p>
+                          <h4>Original usage event</h4><pre>{{ event.payload }}</pre>
+                          <h4>Submission response</h4><pre>{{ event.response or "Not received" }}</pre>
+                        </details>
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <p class="empty-state">No completed per-vote events recorded yet.</p>
+          {% endif %}
+          {% for mode in ["live", "dry-run"] %}
+            <h3>{{ ("Annual simulator submissions" if simulation else "Annual submissions") if mode == "live" else "Ledger-only simulations (not submitted)" }}</h3>
+            {% if records[mode] %}
+              <div class="table-scroll" tabindex="0" role="region" aria-label="{{ 'Annual submission log' if mode == 'live' else 'Ledger-only simulation log' }}">
+                <table>
+                  <caption>{{ "Annual API outcomes" if mode == "live" else "Local ledger-only events, no API calls" }}</caption>
+                  <thead><tr><th scope="col">Effective time</th><th scope="col">Dimension</th><th scope="col">Quantity</th><th scope="col">Outcome</th><th scope="col">HTTP</th><th scope="col">Details</th></tr></thead>
+                  <tbody>
+                    {% for charge in records[mode] %}
+                      <tr>
+                        <td><time datetime="{{ charge.effective_start }}">{{ charge.effective_start | utc }}</time></td>
+                        <td>{{ charge.dimension }}</td><td class="quantity">1</td>
+                        <td>{{ badge(charge.state) }}</td><td>{{ charge.http_status or "Not sent" }}</td>
+                        <td>{{ annual_details(charge) }}</td>
+                      </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            {% else %}
+              <p class="empty-state">No annual events recorded in this mode.</p>
+            {% endif %}
+          {% endfor %}
+          <p><a href="{{ url_for('index', tab='annual') }}">Manage annual coverage or retry an original annual event</a></p>
+        </section>
+      {% elif active_tab == "annual" %}
+        <section>
+          <h2>Annual fee</h2>
+          <p>Manual, subscription-wide coverage for this publisher, offer, and plan.
+            Dimension: <code>{{ settings.dimension }}</code>. Quantity: 1.
+            {{ "API submissions go only to the local simulator." if simulation else
+               "Live submission can create a real charge." }}</p>
+          {% for mode in ["live", "dry-run"] %}
+            <article class="annual-card">
+              <h3>{{ "Ledger-only simulation" if mode == "dry-run" else ("Annual metering against simulator" if simulation else "Live annual metering") }}</h3>
+              <p>{{ "Writes only to the separate simulation ledger. Does not call Marketplace." if mode == "dry-run" else
+                ("Coverage is shared through the Azurite table." if simulation else
+                 "Only the winning deployment submits; all deployments share coverage.") }}</p>
+              {% if records[mode] %}
+                {% set charge = records[mode][0] %}
+                <p>Latest event: {{ badge(charge.state) }}</p>
+                <p>{{ "Coverage" if charge.state in ["Accepted", "Simulated"] else "Proposed coverage (not confirmed)" }}:
+                  {{ charge.effective_start | utc }} to {{ charge.coverage_end | utc }}</p>
+                {{ annual_details(charge) }}
+                {% if mode == "live" and charge.state not in ["Accepted", "Simulated"] %}
+                  <p class="notice">Retry only from the original deployment, within 24 hours. An in-flight
+                    reservation must be at least two minutes old. No new timestamp or resource is used.</p>
+                  <form method="post" action="{{ url_for('retry') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="charge_id" value="{{ charge.charge_id }}">
+                    <label for="retry-confirmation">Type RETRY ORIGINAL EVENT</label>
+                    <input id="retry-confirmation" name="confirmation" autocomplete="off" required>
+                    <button type="submit" {% if not settings.live_enabled %}disabled{% endif %}>Retry original event</button>
+                  </form>
+                {% endif %}
+              {% else %}
+                <p>No annual events recorded in this mode.</p>
+              {% endif %}
+              {% if not eligible[mode] %}
+                <p class="notice">Active coverage or an unresolved event blocks another annual charge.</p>
+              {% elif mode == "live" and not settings.live_enabled %}
+                <p class="notice">Live annual submissions are disabled in configuration.</p>
+              {% endif %}
+              <form method="post" action="{{ url_for('submit') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="mode" value="{{ mode }}">
+                <label for="confirm-{{ mode }}">Type {{ "SIMULATE" if mode == "dry-run" else "SUBMIT ANNUAL FEE" }}</label>
+                <input id="confirm-{{ mode }}" name="confirmation" autocomplete="off" required>
+                <button type="submit" {% if not eligible[mode] or (mode == "live" and not settings.live_enabled) %}disabled{% endif %}>
+                  {{ "Simulate annual fee" if mode == "dry-run" else "Submit one annual unit" }}
+                </button>
+              </form>
+            </article>
+          {% endfor %}
+          <p><a href="{{ url_for('index', tab='submissions') }}">View all annual events in the submission log</a></p>
+        </section>
+      {% elif active_tab == "marketplace" %}
+        <section>
+          <h2>Marketplace reconciliation</h2>
+          <p>Read-only lookup filtered by subscription, offer, plan, and selected dimension.
+            Submitted, Accepted, Rejected, and Mismatch are reconciliation states, not proof of payment.
+            Missing history never unlocks the ledger.</p>
+          <form method="post" action="{{ url_for('history') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="history-meter">Usage dimension</label>
+            <select id="history-meter" name="meter">
+              <option value="annual">Annual fee (current period, or last day if none)</option>
+              <option value="pervote">Per-vote usage (last day)</option>
+            </select>
+            <button type="submit">Refresh Marketplace history</button>
+          </form>
+        </section>
+      {% elif active_tab == "configuration" %}
+        <section>
+          <h2>Configuration</h2>
+          <dl>
+            <dt>Subscription</dt><dd>{{ settings.subscription_id }}</dd>
+            <dt>Publisher / offer / plan</dt><dd>{{ settings.publisher }} / {{ settings.offer_id }} / {{ settings.plan_id }}</dd>
+            <dt>Annual dimension / quantity</dt><dd>{{ settings.dimension }} / 1</dd>
+            <dt>Current deployment</dt><dd><code>{{ settings.resource_uri }}</code></dd>
+            <dt>Shared table</dt><dd>{{ settings.table_endpoint }} / {{ settings.table_name }}</dd>
+            <dt>Per-vote billing period</dt><dd>{{ vote_period_seconds }} seconds{{ " (shortened simulation clock)" if vote_period_seconds < 3600 else " (UTC hour)" }}</dd>
+            <dt>{{ "Simulator API submissions" if simulation else "Live annual submissions" }}</dt><dd>{{ "Enabled" if settings.live_enabled else "Disabled" }}</dd>
+          </dl>
+          <p class="notice">Proof of concept: one annual fee per subscription, publisher, offer, and plan.
+            An annual meter models a fee; it is not native annual-upfront subscription billing.</p>
+          <p>{{ "Per-vote events go only to the local simulator." if simulation else
+               "Per-vote metering is live even when annual submissions are disabled." }}</p>
+        </section>
+      {% elif active_tab == "testing" %}
+        <section>
+          <h2>Local test controls</h2>
+          <p><a href="http://127.0.0.1:8082/admin" target="_blank" rel="noopener">Open simulator dashboard</a>
+            to inspect incoming API requests, billing attempts, and accepted usage.</p>
+          <h3>Seed completed usage</h3>
+          <p>Seed seven votes in the last completed usage period.
+            Existing counters and events are never overwritten. The worker checks every {{ vote_poll_seconds }} seconds.</p>
+          <form method="post" action="{{ url_for('seed') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit">Seed completed vote period</button>
+          </form>
+          <h3>Test a lost acknowledgement</h3>
+          <p>The scenario applies once to the next new event. It persists acceptance, then delays
+            acknowledgement beyond the client's timeout. Retry the original event only.</p>
+          <form method="post" action="{{ url_for('scenario') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="scenario">Next new event</label>
+            <select id="scenario" name="scenario">
+              <option value="accepted">Accept normally</option>
+              <option value="accept-then-timeout">Accept, then lose the response</option>
+            </select>
+            <button type="submit">Set simulator scenario</button>
+          </form>
+        </section>
+      {% endif %}
+    {% endif %}
+    {% if history %}
+      <section><h2>Marketplace API response</h2><pre>{{ history }}</pre></section>
+    {% endif %}
+  </main>
+</body>
+</html>

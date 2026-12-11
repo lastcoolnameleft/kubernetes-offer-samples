@@ -1,0 +1,34 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f3f5f8; color: #172033; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 1280px; margin: auto; padding: 2rem 1.25rem; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+h1 { margin: 0; font-size: 2rem; }
+h2 { margin-top: 0; }
+h3 { font-size: .95rem; }
+a { color: #124eae; text-underline-offset: .15em; }
+.button { padding: .6rem 1rem; background: white; border: 1px solid #b7c8e3; border-radius: .35rem; text-decoration: none; }
+.notice { padding: 1rem; border-left: 4px solid #175bcc; background: #e8f0ff; }
+nav { display: flex; flex-wrap: wrap; border-bottom: 1px solid #c5ceda; margin-top: 1.5rem; }
+nav a { padding: .85rem 1rem; border-bottom: 3px solid transparent; text-decoration: none; color: #43516a; font-weight: 600; }
+nav a[aria-current="page"] { color: #124eae; border-bottom-color: #175bcc; background: white; }
+.count, .status { display: inline-block; padding: .1rem .5rem; border-radius: 1rem; background: #e6ecf5; font-size: .85rem; }
+section { margin-top: 1.5rem; padding: 1.5rem; border: 1px solid #dce2eb; border-radius: .6rem; background: white; }
+.muted { color: #536176; font-size: .9rem; }
+.table-scroll { overflow-x: auto; border: 1px solid #dce2eb; border-radius: .4rem; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: .85rem 1rem; border-bottom: 1px solid #e1e6ee; vertical-align: top; font-size: .9rem; }
+th { background: #f3f6fa; }
+time { white-space: nowrap; }
+.quantity { font-weight: 650; }
+details { min-width: 10rem; max-width: 36rem; }
+summary { color: #124eae; cursor: pointer; font-weight: 600; }
+code, pre { overflow-wrap: anywhere; }
+pre { padding: 1rem; background: #edf0f5; white-space: pre-wrap; font-size: .8rem; }
+.empty { padding: 1.25rem; border: 1px dashed #c5ceda; border-radius: .4rem; }
+.pagination { display: flex; gap: 1.5rem; margin-top: 1rem; }
+a:focus-visible, summary:focus-visible, .table-scroll:focus-visible { outline: 3px solid #a34a00; outline-offset: 3px; }
+@media (max-width: 600px) {
+  header { align-items: flex-start; flex-direction: column; }
+  main { padding: 1rem .75rem; }
+  section { padding: 1rem; }
+}

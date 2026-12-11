@@ -1,0 +1,6 @@
+Flask>=3.1,<4
+redis
+requests
+azure-data-tables>=12.5,<13
+azure-identity>=1.17,<2
+gunicorn>=23,<24

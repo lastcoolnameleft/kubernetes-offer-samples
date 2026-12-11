@@ -7,12 +7,27 @@ manifest:
 
 # These are merged into the staged chart, not the tracked values.yaml.
 values:
+  # The worker always runs. Enable only its private admin UI here.
+  admin:
+    enabled: true
+  redis:
+    storageSize: 1Gi
+    storageClassName: ""
+  billing:
+    annualDimension: YOUR_ANNUAL_DIMENSION
+    tableEndpoint: https://YOUR_STORAGE_ACCOUNT.table.core.windows.net
+    tableName: AnnualCharges
+    liveEnabled: false
   global:
     azure:
       images:
         frontend:
           registry: YOUR_ACR.azurecr.io
           image: azure-vote-custom-front
+          tag: dev
+        billing:
+          registry: YOUR_ACR.azurecr.io
+          image: azure-vote-billing
           tag: dev
 
 # ARM parameter entries, emitted separately from the CPA bundle.
@@ -32,3 +47,11 @@ parameters:
     value: Cats
   app-value2:
     value: Dogs
+  billing-admin-enabled:
+    value: true
+  annual-dimension:
+    value: YOUR_ANNUAL_DIMENSION
+  billing-table-endpoint:
+    value: https://YOUR_STORAGE_ACCOUNT.table.core.windows.net
+  billing-table-name:
+    value: AnnualCharges

@@ -256,6 +256,46 @@
 							"regex": "^[a-z0-9A-Z ]{1,30}$",
 							"validationMessage": "Only alphanumeric characters are allowed, and the value must be 6-30 characters long."
 						}
+					},
+					{
+						"name": "billingAdminEnabled",
+						"type": "Microsoft.Common.CheckBox",
+						"label": "Enable the private annual-billing admin panel",
+						"toolTip": "Requires the updated sample image and a shared Azure Storage table. Access is through kubectl port-forward only. Live annual charges remain disabled by default.",
+						"defaultValue": false
+					},
+					{
+						"name": "annualDimension",
+						"type": "Microsoft.Common.TextBox",
+						"label": "Annual fee dimension ID",
+						"toolTip": "The custom dimension enabled on this plan in Partner Center. It must differ from pervote.",
+						"defaultValue": "",
+						"constraints": {
+							"required": false
+						}
+					},
+					{
+						"name": "billingTableEndpoint",
+						"type": "Microsoft.Common.TextBox",
+						"label": "Shared Azure Table endpoint",
+						"toolTip": "Use the same account and table for every deployment that should share annual coverage. Example: https://account.table.core.windows.net",
+						"defaultValue": "",
+						"constraints": {
+							"required": false,
+							"regex": "^$|^https://[a-z0-9]{3,24}\\.table\\.core\\.windows\\.net/?$",
+							"validationMessage": "Use an Azure Table HTTPS endpoint without a SAS token."
+						}
+					},
+					{
+						"name": "billingTableName",
+						"type": "Microsoft.Common.TextBox",
+						"label": "Shared billing table name",
+						"defaultValue": "AnnualCharges",
+						"constraints": {
+							"required": true,
+							"regex": "^[A-Za-z][A-Za-z0-9]{2,62}$",
+							"validationMessage": "Use 3-63 alphanumeric characters, starting with a letter."
+						}
 					}
 				]
 			}
@@ -272,7 +312,11 @@
 			"vmCount": "[steps('clusterDetails').newClusterSection.vmCount]",
 			"app-title": "[steps('applicationDetails').title]",
 			"app-value1": "[steps('applicationDetails').value1]",
-			"app-value2": "[steps('applicationDetails').value2]"
+			"app-value2": "[steps('applicationDetails').value2]",
+			"billing-admin-enabled": "[steps('applicationDetails').billingAdminEnabled]",
+			"annual-dimension": "[steps('applicationDetails').annualDimension]",
+			"billing-table-endpoint": "[steps('applicationDetails').billingTableEndpoint]",
+			"billing-table-name": "[steps('applicationDetails').billingTableName]"
 		}
 	}
 }

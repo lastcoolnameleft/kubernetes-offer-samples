@@ -1,9 +1,15 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: azure-vote-values
+  name: azure-vote-values-{{ .Release.Name }}
   namespace: {{ .Release.Namespace }}
 data:
   CLIENT_ID: {{ .Values.global.azure.identity.clientId | quote }}
   EXTENSION_RESOURCE_ID: {{ .Values.global.azure.extension.resourceId | quote }}
   PLAN_ID: {{ .Values.global.azure.marketplace.planId | quote }}
+  BILLING_PUBLISHER: {{ .Values.billing.publisher | quote }}
+  BILLING_OFFER_ID: {{ .Values.billing.offerId | quote }}
+  ANNUAL_DIMENSION: {{ .Values.billing.annualDimension | quote }}
+  BILLING_TABLE_ENDPOINT: {{ .Values.billing.tableEndpoint | quote }}
+  BILLING_TABLE_NAME: {{ .Values.billing.tableName | quote }}
+  ANNUAL_BILLING_LIVE_ENABLED: {{ .Values.billing.liveEnabled | toString | quote }}

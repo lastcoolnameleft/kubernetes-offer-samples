@@ -4,6 +4,8 @@ metadata:
   name: vote-back-{{.Release.Name}} 
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: vote-back-{{.Release.Name}}
@@ -16,6 +18,10 @@ spec:
       containers:
       - name: vote-back-{{.Release.Name}}
         image: "{{ .Values.global.azure.images.backend.registry }}/{{ .Values.global.azure.images.backend.image }}:{{ .Values.global.azure.images.backend.tag }}"
+        args: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--dir", "/data"]
+        volumeMounts:
+        - name: redis-data
+          mountPath: /data
         ports:
         - containerPort: 6379
           name: vote-back
@@ -26,6 +32,10 @@ spec:
           limits:
             cpu: 500m
             memory: 256Mi
+      volumes:
+      - name: redis-data
+        persistentVolumeClaim:
+          claimName: vote-data-{{ .Release.Name }}
 
 ---
 apiVersion: apps/v1
@@ -54,9 +64,6 @@ spec:
         imagePullPolicy: Always
         ports:
         - containerPort: 80
-        envFrom:
-        - configMapRef:
-            name: azure-vote-values
         resources:
           requests:
             cpu: 250m
@@ -75,4 +82,63 @@ spec:
           value: {{ .Values.value2 }}
         - name: GETVALUE
           value: {{ .Values.getvalue }}
-# Add if operator to env vars
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vote-billing-{{ .Release.Name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vote-billing-{{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: vote-billing-{{ .Release.Name }}
+        azure-extensions-usage-release-identifier: {{ .Release.Name }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      containers:
+      - name: billing-worker
+        image: "{{ .Values.global.azure.images.billing.registry }}/{{ .Values.global.azure.images.billing.image }}:{{ .Values.global.azure.images.billing.tag }}"
+        imagePullPolicy: Always
+        command: ["python", "worker.py"]
+        envFrom:
+        - configMapRef:
+            name: azure-vote-values-{{ .Release.Name }}
+        env:
+        - name: REDIS
+          value: vote-back-{{ .Release.Name }}
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+{{- if eq (toString .Values.admin.enabled | lower) "true" }}
+      - name: billing-admin
+        image: "{{ .Values.global.azure.images.billing.registry }}/{{ .Values.global.azure.images.billing.image }}:{{ .Values.global.azure.images.billing.tag }}"
+        imagePullPolicy: Always
+        command: ["gunicorn"]
+        args:
+        - "--bind=127.0.0.1:8081"
+        - "--workers=1"
+        - "--timeout=120"
+        - "admin:create_app()"
+        envFrom:
+        - configMapRef:
+            name: azure-vote-values-{{ .Release.Name }}
+        env:
+        - name: REDIS
+          value: vote-back-{{ .Release.Name }}
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+{{- end }}

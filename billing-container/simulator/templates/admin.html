@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ views[view][0] }} | Marketplace simulator</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>Marketplace simulator</h1><p>Inspect what the billing application sends and what the simulator accepts.</p></div>
+      <a class="button" href="{{ url_for('admin', view=view, page=page) }}">Refresh</a>
+    </header>
+    <p class="notice"><strong>Local test data only.</strong> No real Marketplace charges.
+      Request bodies are retained in local Redis; do not send credentials or sensitive data.
+      {% if vote_period_seconds < 3600 %}
+        Shortened clock: {{ vote_period_seconds }}-second per-vote test periods.
+        This intentionally differs from Marketplace's UTC-hour deduplication.
+      {% endif %}</p>
+    <nav aria-label="Simulator views">
+      {% for key, value in views.items() %}
+        <a href="{{ url_for('admin', view=key) }}" {% if view == key %}aria-current="page"{% endif %}>
+          {{ value[0] }} <span class="count">{{ counts[key] }}</span>
+        </a>
+      {% endfor %}
+    </nav>
+    <section>
+      <h2>{{ views[view][0] }}</h2>
+      {% if view == "accepted" %}
+        <p>One row per accepted resource/dimension/usage-period event. Duplicate attempts do not add another
+          accepted event. Per-vote periods are {{ vote_period_seconds }} seconds; other dimensions retain
+          UTC-hour deduplication. This includes earlier accepted events still stored in Redis.</p>
+      {% else %}
+        <p>{{ "Every POST to /api/usageEvent, including duplicates and rejected submissions." if view == "submissions" else
+          "Incoming /api/ requests, including usage, history lookups, scenario changes, and errors." }}
+          In-progress requests appear before a response is returned.</p>
+        <p class="muted">Logging starts when this dashboard version is installed. Health checks and dashboard
+          visits are excluded. HTTP status is the server's response, not proof the caller received it.</p>
+      {% endif %}
+      <p class="muted">{{ counts[view] }} records retained. Page {{ page }}, up to 50 records per page.
+        Newest first; all displayed times are UTC. Refresh to see changes.</p>
+      {% if records %}
+        <div class="table-scroll" tabindex="0" role="region" aria-label="{{ views[view][0] }}">
+          <table>
+            {% if view == "accepted" %}
+              <thead><tr><th scope="col">Usage effective time</th><th scope="col">Dimension</th><th scope="col">Quantity</th><th scope="col">Plan</th><th scope="col">Details</th></tr></thead>
+              <tbody>
+                {% for event in records %}
+                  <tr>
+                    <td><time datetime="{{ event.effectiveStartTime }}">{{ event.effectiveStartTime | utc }}</time></td>
+                    <td>{{ event.dimension }}</td><td class="quantity">{{ event.quantity }}</td><td>{{ event.planId }}</td>
+                    <td><details><summary>Accepted event</summary>
+                      <p>Usage-event ID: <code>{{ event.usageEventId }}</code></p>
+                      <p>Original request ID: <code>{{ event.requestId or "Not supplied" }}</code></p>
+                      <p>Resource: <code>{{ event.resourceUri }}</code></p>
+                      <pre>{{ event | tojson(indent=2) }}</pre>
+                    </details></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            {% else %}
+              <thead><tr><th scope="col">Received</th><th scope="col">Method</th><th scope="col">API path</th><th scope="col">HTTP status</th><th scope="col">Details</th></tr></thead>
+              <tbody>
+                {% for entry in records %}
+                  <tr>
+                    <td><time datetime="{{ entry.received_at }}">{{ entry.received_at | utc }}</time></td>
+                    <td>{{ entry.method }}</td><td><code>{{ entry.path }}</code></td>
+                    <td><span class="status">{{ entry.status }}</span></td>
+                    <td><details><summary>Request and response</summary>
+                      <p>Request ID: <code>{{ entry.request_id or "Not supplied" }}</code></p>
+                      {% if entry.query %}<h3>Query</h3><pre>{{ entry.query }}</pre>{% endif %}
+                      <h3>Request body</h3><pre>{{ entry.body or "(empty)" }}</pre>
+                      <h3>Server response</h3><pre>{{ entry.response or "Waiting for response." }}</pre>
+                    </details></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            {% endif %}
+          </table>
+        </div>
+      {% else %}
+        <p class="empty">No records on this page.</p>
+      {% endif %}
+      <div class="pagination" aria-label="Result pages">
+        {% if page > 1 %}<a href="{{ url_for('admin', view=view, page=page-1) }}">Previous page</a>{% endif %}
+        {% if has_more %}<a href="{{ url_for('admin', view=view, page=page+1) }}">Next page</a>{% endif %}
+      </div>
+      <p class="muted">Records survive simulator restarts while its Redis volume is retained.
+        Response previews are limited to 4,096 characters. All request records remain available through paging.</p>
+    </section>
+  </main>
+</body>
+</html>

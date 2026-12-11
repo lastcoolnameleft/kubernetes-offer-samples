@@ -2,7 +2,7 @@
 title: "Azure Vote Custom App"
 value1: Cats
 value2: Dogs
-getvalue: 'Get last one day usage'
+getvalue: 'View billing status'
 
 global:
   azure:
@@ -20,6 +20,10 @@ global:
         tag: latest
         image: azure-vote-front
         registry: azurek8ssamples.azurecr.io/marketplaceimages
+      billing:
+        tag: latest
+        image: azure-vote-billing
+        registry: azurek8ssamples.azurecr.io/marketplaceimages
       backend:
         tag: alpine
         image: redis
@@ -30,3 +34,19 @@ replicaCount: 1
 # Service controls
 serviceNameFront: azure-vote-custom-front
 serviceType: LoadBalancer
+
+# The billing worker is always deployed. Its private UI is optional.
+admin:
+  enabled: false
+
+redis:
+  storageSize: 1Gi
+  storageClassName: ""
+
+billing:
+  publisher: ""
+  offerId: ""
+  annualDimension: ""
+  tableEndpoint: ""
+  tableName: AnnualCharges
+  liveEnabled: false

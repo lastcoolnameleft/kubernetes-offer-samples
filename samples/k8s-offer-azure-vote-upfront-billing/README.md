@@ -8,9 +8,31 @@ products:
 - azure-marketplace
 ---
 
-# Custom Meters for Azure Marketplace Kubernetes Applications Sample
+# Annual Fee and Usage Billing for Kubernetes Applications
 
-This sample demonstrates how to use custom meters in a Kubernetes application. The application consists of two pods, one running a flask web form, and the second a redis instance for temporary data storage. The application submits usage data to Azure Commerce Metering API for every vote casted per hour.
+This sample demonstrates custom meters in a Kubernetes application. A public
+Flask application records votes in persistent Redis. A separate billing worker
+submits completed hourly vote totals to Marketplace automatically. An optional
+private admin UI runs alongside the worker for billing status and manual annual
+fees.
+
+Billing implementation and simulator sources live in the standalone
+[billing container](../../billing-container/). This sample contains the voting
+app and its Marketplace packaging, not another copy of the billing service.
+For a complete offline demo with both UIs, start from the repository root:
+
+```bash
+cd billing-container
+podman-compose --profile demo up --build
+```
+
+Open voting at <http://127.0.0.1:8080> and billing at <http://127.0.0.1:8081>.
+See the [local testing walkthrough](../../billing-container/README.md#start-the-complete-local-demo)
+for Podman prerequisites, the Docker Compose alternative, synthetic completed-period
+usage, annual submissions, and lost-response tests.
+The local demo defaults to one-minute per-vote test periods; production keeps
+UTC-hour billing. See the [shortened simulation clock](../../billing-container/README.md#shortened-simulation-clock)
+for configuration and reset requirements.
 
 For more detail about custom meter and how it can be setup in the partner center, please refer to [documentation](https://learn.microsoft.com/en-us/partner-center/marketplace/azure-container-metered-billing#sample-custom-pricing-options)
 
@@ -41,8 +63,8 @@ the reference:
 
 * `manifest` overrides your application name, publisher, ACR registry, and other
   existing manifest settings. Artifact paths cannot be overridden.
-* `values` recursively overrides Helm values, such as your frontend image
-  registry and tag. Mappings merge; scalar values and lists replace defaults.
+* `values` recursively overrides Helm values, such as your voting and billing
+  image registries and tags. Mappings merge; scalar values and lists replace defaults.
 * `parameters` contains ARM parameter entries in `value` or Key Vault
   `reference` form, with names matching
   [mainTemplate.json](./mainTemplate.json).
@@ -106,20 +128,23 @@ title and voting options, can override the chart's packaged values.
 * Commit new ARM parameters and portal controls together in
   [mainTemplate.json](./mainTemplate.json) and
   [createUIDefinition.json](./createUIDefinition.json).
-* Commit billing behavior and API handling in
-  [main.py](./azure-vote-custom/src/main.py), UI changes in
-  [templates](./azure-vote-custom/src/templates/) and
-  [static assets](./azure-vote-custom/src/static/), and build/dependency changes
-  in [Dockerfile](./azure-vote-custom/src/Dockerfile) and
-  [requirements.txt](./azure-vote-custom/src/requirements.txt).
+* Keep public voting routes, assets, dependencies, and its Dockerfile in
+  [apps/vote-app](./apps/vote-app/).
+* Keep automatic submission, annual coordination, private admin UI, billing
+  dependencies, and its Dockerfile in [billing-container](../../billing-container/).
+* Keep the small shared Redis recording protocol in
+  [contract/vote_usage.py](../../billing-container/contract/vote_usage.py). It has no Marketplace
+  or Azure dependencies and does not submit usage.
 * Keep any personal Docker Compose override under `.local/` and pass it
   explicitly with Compose's `-f` option. Resolve its relative paths against the
   base Compose file; it is not consumed by the preparation helper.
 
 Git ignore rules do not exclude files from Docker build contexts or Helm
-packages. Keep the voting image build context at
-[azure-vote-custom/src](./azure-vote-custom/src/), outside `.local/`.
-Do not use the sample root as a Docker build context.
+packages. Use the voting application's own folder as its build context, with
+the Redis contract supplied as a named BuildKit context. Use the standalone
+billing directory for the billing image. Each Dockerfile copies only its
+application and the Redis contract. Do not use the sample root as a Docker
+build context.
 
 Check `git status --short` and the staged diff before committing. Personal
 configuration and generated builds should not appear. Do not use
@@ -131,11 +156,232 @@ To run the preparation helper's tests:
 uv run --with pytest --with 'PyYAML>=6.0.2,<7' python -m pytest tools/test_prepare_local.py
 ```
 
-## Planned annual-fee proof of concept
+## Annual-fee proof of concept
 
-The current implementation only demonstrates per-vote metering. The annual
-dimension, admin panel, shared ledger, and safeguards below are proposed work,
-not implemented features.
+The sample implements a shared Azure Table ledger, a separate private admin
+panel, local simulations, and explicitly gated live annual submissions.
+Per-vote billing remains independent. Automated renewals, tenant-wide customer
+enrollment, and organization-wide enrollment are not implemented.
+
+> [!WARNING]
+> Live annual metering is disabled by default. The annual panel's ledger-only
+> simulation does not contact Marketplace, but a production billing worker
+> still emits live per-vote usage. In the separate local Compose stack,
+> all API calls go to the simulator instead.
+> Use a preview/private plan with zero-priced dimensions for all initial tests.
+> Live identity access, Marketplace reconciliation, image packaging, and
+> end-to-end billing must be validated in your Azure environment before enabling
+> a nonzero-priced annual meter.
+
+### Automatic hourly vote billing
+
+The chart always deploys a public voting application, Redis, and a billing
+worker. `admin.enabled` controls only the private UI sidecar in the billing pod;
+it does not disable automatic metering. The worker does not need the annual
+dimension or Azure Table configuration to submit votes.
+
+Each vote atomically increments its display counter and its billable UTC-hour
+bucket using Redis's clock. Every minute, the worker checks for completed
+hours, even when no new votes arrive. It does not submit an incomplete hour.
+The voting site's status button reads the latest local worker result; only the
+private panel queries Marketplace history.
+
+Before sending a completed hour, the worker persists its original resource,
+plan, quantity, dimension, effective UTC hour, and request ID. A Redis lease
+coordinates overlapping workers during rollouts. If a response is lost, the
+worker retries exactly that event, and accepts a matching Marketplace duplicate
+response as confirmation. Votes arriving during a submission belong to the
+new hour and are not cleared by the completed event.
+
+Uncertain events retry every minute within the original 24-hour submission
+window. Rejected events and events that expire without confirmation remain in
+the audit history and emit error logs; they are never shifted into a new hour
+to bypass Marketplace constraints. They need operator reconciliation. The
+panel displays the latest 24 reserved hours; the underlying records are not
+automatically deleted. Monitor Redis memory and disk usage.
+
+Redis uses a retained, release-specific PersistentVolumeClaim and append-only
+persistence with `appendfsync always`. Set `redis.storageSize` and, if needed,
+`redis.storageClassName` in local Helm overrides. The cluster must have a
+suitable persistent-volume provisioner. Keep the claim and its data when
+restarting or reinstalling the same deployment. Namespace deletion or volume
+loss can still destroy this ledger; this single-node POC is not highly
+available and needs backups. Do not mount the same Redis data into independent
+Marketplace deployments.
+
+Display resets never erase new billable-hour counters.
+
+### Configure the shared ledger
+
+Use one customer-owned Azure Storage account with an existing table, such as
+`AnnualCharges`. Every deployment sharing coverage must use exactly the same
+endpoint and table. Use the primary, strongly consistent endpoint, not a
+read-access geo-redundant secondary. This POC supports public-Azure Table
+endpoints only, not Cosmos DB Table endpoints, SAS tokens, or account keys.
+
+An administrator with the appropriate data role can create the table:
+
+```bash
+az storage table create \
+  --account-name YOUR_STORAGE_ACCOUNT \
+  --name AnnualCharges \
+  --auth-mode login
+```
+
+Grant each deployed application's managed identity the
+`Storage Table Data Contributor` role, preferably scoped to that table. The
+client ID is the Marketplace-populated `CLIENT_ID` in the release's ConfigMap;
+it is not necessarily the AKS cluster identity. Resolve its service-principal
+object ID with an authorized administrator before assigning the role:
+
+```bash
+az role assignment create \
+  --assignee-object-id APPLICATION_IDENTITY_OBJECT_ID \
+  --assignee-principal-type ServicePrincipal \
+  --role "Storage Table Data Contributor" \
+  --scope "/subscriptions/SUBSCRIPTION_ID/resourceGroups/RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/ACCOUNT/tableServices/default/tables/AnnualCharges"
+```
+
+Role propagation can take time. Ensure the pods can reach both Azure Tables
+and their managed-identity endpoint. Storage access failures block annual
+submissions; the application does not create a replacement ledger or fall back
+to Redis.
+
+See [Table data authorization](https://learn.microsoft.com/en-us/azure/storage/tables/assign-azure-role-data-access).
+
+### Build the worker and enable the optional admin panel
+
+The voting app and billing service have separate source folders, dependency
+lists, Dockerfiles, and images. Build and push both images before deploying
+this chart. Run these commands from the repository root:
+
+```bash
+docker build --build-context billing-contract=./billing-container/contract \
+  -t YOUR_ACR.azurecr.io/azure-vote-custom-front:dev \
+  samples/k8s-offer-azure-vote-upfront-billing/apps/vote-app
+docker build -t YOUR_ACR.azurecr.io/azure-vote-billing:dev billing-container
+docker push YOUR_ACR.azurecr.io/azure-vote-custom-front:dev
+docker push YOUR_ACR.azurecr.io/azure-vote-billing:dev
+```
+
+Both images use Python 3.12, but the voting image contains no billing worker,
+admin UI, Marketplace transport, or Azure SDK dependencies. It runs Gunicorn
+on port 80. The billing image contains no voting routes or voting assets.
+Its default command runs `python worker.py`, independently of web requests.
+When enabled, the admin sidecar uses the billing image with a Gunicorn command
+bound only to `127.0.0.1:8081` inside the billing pod; there is deliberately no
+billing/admin Service or Ingress. The two applications communicate through Redis,
+not through Python imports of each other's source.
+
+The [Compose file](./apps/docker-compose.yaml) is a local voting/Redis smoke
+test only. From this sample directory, run
+`docker compose -f apps/docker-compose.yaml up --build`.
+For the full local billing stack, use the
+[standalone Compose file](../../billing-container/compose.yaml) instead.
+Neither local stack validates live Marketplace integration; use the Kubernetes
+Marketplace application deployment for that.
+
+Set the new options in your ignored `.local/config.yaml`, using
+[local.example.yaml](./local.example.yaml) as a reference. Existing local files
+are not overwritten when the example changes.
+
+* Set `global.azure.images.frontend` to your voting image registry, name, and tag.
+* Set `global.azure.images.billing` independently to your billing image.
+* Enable `admin.enabled` for packaged/direct Helm tests.
+* Configure `billing.annualDimension`, `billing.tableEndpoint`, and
+  `billing.tableName`. Leave `billing.liveEnabled` false.
+* For Marketplace/ARM deployments, enable the private admin checkbox and supply
+  the annual dimension and shared table details in the portal, or use the
+  corresponding `billing-admin-enabled`, `annual-dimension`,
+  `billing-table-endpoint`, and `billing-table-name` ARM parameters.
+
+The ARM template supplies the publisher and offer from the existing
+Marketplace-replaced variables. Resource URI, identity client ID, and plan ID
+remain Marketplace-injected values. Direct Helm installs do not populate these
+values and cannot validate Marketplace metering.
+
+Run the local preparation helper again after changing the source or your
+configuration, and package the newly generated bundle. No test settings are
+written into tracked defaults.
+
+### Use the panel
+
+After enabling the UI, port-forward the billing deployment, substituting your
+namespace and Helm release name:
+
+```bash
+kubectl --namespace YOUR_NAMESPACE port-forward \
+  deployment/vote-billing-YOUR_RELEASE 8081:8081
+```
+
+Open <http://127.0.0.1:8081>. Keep the port-forward bound to localhost; do not
+use `--address 0.0.0.0`. Kubernetes RBAC for pod port-forwarding is the
+administrative access boundary. There is no Entra sign-in in this POC.
+Anyone able to reach the forwarded local port can use the panel; do not
+forward it on shared or untrusted hosts.
+The app also validates Host headers, uses session-bound anti-CSRF tokens, and
+does not cache billing pages. Sessions reset when the admin process restarts.
+
+The panel provides:
+
+* Separate Queue, Submission log, Annual fee, Marketplace history, and
+  Configuration tabs, plus Local testing in the offline simulator stack
+* Current-hour vote quantities, completed-hour usage ready for the worker,
+  uncertain retries, and expired usage needing reconciliation
+* Subscription, offer, plan, dimension, deployment, and ledger configuration
+* Separate simulation and live event histories, including proposed coverage,
+  state, event payload, HTTP status, request ID, and usage-event ID
+* An explicit confirmation before simulating or submitting one annual unit
+* Original-event retries, restricted to the original deployment and timestamp
+* Read-only Marketplace reconciliation for the annual or per-vote dimension
+* The latest 24 hourly vote events, including quantities, outcomes, and original
+  request payloads
+
+Simulation writes durable records under a separate mode; it never sends a
+Marketplace request and never counts as live paid coverage. Live submission
+requires both an explicitly enabled `billing.liveEnabled` setting and typing
+`SUBMIT ANNUAL FEE`. Keep it disabled until the Azure integration checks below
+have passed. On an existing extension, use the standard extension
+configuration update mechanism to set `billing.liveEnabled=true` only when
+you intend to permit billable annual events.
+
+### Validate before live billing
+
+1. Build both images, package the bundle with CPA, and deploy a zero-priced test
+   plan. Verify the injected identity can access the shared table.
+2. Deploy the same plan twice in the same subscription, preferably in separate
+   namespaces. Run a simulation from each panel. Only one should reserve the
+   annual period; both should show the same simulation record.
+3. Use a second plan to verify separate annual coverage. Ensure the same offer
+   and plan use the same ledger even across different clusters.
+4. On the zero-priced plan, explicitly enable live annual submissions. Confirm
+   only one deployment emits an annual event, and inspect its actual response.
+5. Verify history access and its returned resource identifiers. Marketplace
+   history is displayed as returned, not automatically treated as an
+   entitlement or proof of customer payment.
+6. Exercise a lost-response/restart scenario. A new annual event must remain
+   blocked; only the persisted original event may be retried within 24 hours.
+
+Run the local automated tests without contacting Azure. Install `redis-server`
+on the test machine to run the worker integration tests. They start their own
+Unix-socket Redis instances and never access an existing Redis server; without
+the executable, those tests are reported as skipped.
+
+```bash
+uv run --with pytest --with 'PyYAML>=6.0.2,<7' \
+  --with-requirements apps/vote-app/requirements.txt \
+  --with-requirements ../../billing-container/requirements.txt python -m pytest
+helm lint azure-vote-custom
+helm lint azure-vote-custom --set admin.enabled=true
+```
+
+Storage tests exercise reservation and ETag behavior through a service double;
+optional Azurite tests use real Azure Table SDK transactions across deployment
+identities. Worker tests use private real Redis, including AOF recovery after
+restart. HTTP simulator tests cover duplicate acceptance and lost responses.
+See the [test prerequisites](../../billing-container/README.md#automated-validation)
+to include Azurite tests. These checks do not prove Azure RBAC, network
+reachability, CPA packaging, or live Marketplace reconciliation.
 
 The intended behavior is to retain deployment-specific vote usage and add a
 manually submitted annual fee, charged once per customer and plan across
@@ -195,15 +441,18 @@ needs the purchased plan ID and a dimension enabled for that plan.
 
 Scope, coverage dates, and plan-sharing policy must be agreed before live
 billing. Changing a scope or dimension must not create a new opportunity to
-charge an already covered customer. Annual coverage should use explicit dates;
-calendar-year versus anniversary-based renewal remains undecided.
+charge an already covered customer. The implemented policy is anniversary-based,
+with manual renewal only after coverage expires. A confirmed period starts at
+the original event's UTC effective time. Leap-day anniversaries clamp to
+February 28. A late manual renewal starts a new year when submitted; it does not
+backbill the uncovered gap.
 
 ### Cross-deployment duplicate prevention
 
 Use one durable, authoritative ledger shared by all participating deployments,
 with an atomic reservation for each customer, offer, plan, and annual period.
-A cluster-local database does not coordinate other clusters. The current Redis
-deployment has no persistent storage and is not sufficient for annual records.
+A cluster-local database does not coordinate other clusters. The persistent
+Redis store is deployment-local and is not sufficient for shared annual records.
 
 1. Authenticate the installation and verify its customer, offer, and plan.
 2. Atomically reserve the annual entitlement before submitting any usage.
@@ -213,6 +462,25 @@ deployment has no persistent storage and is not sufficient for annual records.
 5. Reconcile uncertain outcomes before allowing another attempt. A timeout,
    missing history entry, or expired reservation must not automatically allow
    a new charge.
+
+   The implementation hashes the normalized subscription, publisher, offer, and
+   plan into a Table partition key. Each mode has one current gate and separate
+   period audit rows. Same-partition transactions create or conditionally replace
+   the gate and audit row together, using the current gate's ETag. Dimension and
+   deployment identity are intentionally absent from the gate key.
+
+   `Submitting`, `Unresolved`, and `Rejected` events all block a fresh period.
+   An operator may retry the exact original live event from its original deployment
+   within 24 hours. An in-flight `Submitting` reservation must first be at least
+   two minutes old. This never renews its timestamp or transfers the charge to
+   another resource. A successful response or HTTP 409 must identify the matching
+   resource, plan, dimension, quantity, effective time, and usage-event ID before
+   the ledger records `Accepted`. Response excerpts are truncated to fit the
+   durable audit record.
+
+   There is no UI action to erase or override unresolved charges. Expired
+   submission windows require investigation and an operator-reviewed recovery
+   outside this POC; empty history alone cannot prove it is safe to charge again.
 
 Marketplace deduplicates by resource, dimension, and UTC usage hour, not by
 customer and year. Two deployments have different resource URIs, so Marketplace
@@ -257,11 +525,18 @@ the application and directly emitting usage.
 * Use a preview or private plan with zero-priced dimensions for integration
   tests before attempting billable submissions.
 
-For the first POC, a subscription-wide policy is the recommended starting point,
-with an explicit customer-scope field in the shared ledger. Tenant-wide and
+The first POC implements subscription-wide, per-plan coverage. Tenant-wide and
 organization-wide support require enrollment and authorization work, not only
-a different string in the ledger key. The admin interface should initially be
-non-public and accessible through Kubernetes-authorized port forwarding.
+a different string in the ledger key. Do not change the partition-key scheme
+without migrating existing entitlements.
+
+All cooperating deployments must retain the same authoritative ledger.
+Pointing a deployment at a new table/account, deleting records, or changing the
+publisher/offer/plan identity can bypass application-level deduplication.
+Table Data Contributors can edit or delete records, so this is not a
+tamper-resistant licensing system. Do not share a writable ledger across
+mutually untrusted customers. Protect its lifecycle and access before using it
+outside a controlled POC.
 
 [container-pricing]: https://learn.microsoft.com/en-us/partner-center/marketplace-offers/azure-container-metered-billing#sample-custom-pricing-options
 [billing-tenants]: https://learn.microsoft.com/en-us/azure/cost-management-billing/microsoft-customer-agreement/manage-tenants
@@ -293,72 +568,11 @@ global:
 ```
 
 
-Inside your code, you can follow the difference between [main.py](./azure-vote-custom/src/main.py) and [original-main.py](../k8s-offer-azure-vote/azure-vote/src/main.py)
-
-Here is a snippet on how to generate MSI based authentication token and send usage event to metering API:
-```python
-# getMsiToken gets the MSI identity based authentication token from IMDS service running on the AKS cluster (endpoint http://169.254.169.254)
-def getMsiToken():
-    # audience for the token to be generated 
-    resource = '20e940b3-4c77-4b0b-9a53-9e16a1b010a7'
-    client_id = os.environ['CLIENT_ID']
-    url = "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&client_id={0}&resource={1}".format(client_id,resource)
-    headers = {'Metadata': 'true'}
-
-    resp = requests.get(url)
-    resp = requests.get(url, headers=headers)
-    print("getMsiToken got response successfully")
-
-    return resp.json()
-
-# sendCustomUsageToMeteringAPI sends usage event to metering service 
-def sendCustomUsageToMeteringAPI(quantity : str):
-    # metering service production URL
-    url = 'https://marketplaceapi.microsoft.com/api/usageEvent?api-version=2018-08-31'
-    # get resourceId (application's Azure resource id) from environment variable
-    resourceId = os.environ['EXTENSION_RESOURCE_ID']
-    # get plan id from environment variable
-    planId = os.environ['PLAN_ID']
-    
-    # generate a guid to be used as a correlation id which can be used for debugging purposes with metering service
-    correlationId = uuid.uuid4()
-    # get MSI identity based bearer token
-    token = getMsiToken()
-    accessToken = "Bearer {0}".format(token["access_token"])
-
-    # add headers
-    headers = {'authorization': accessToken, 'x-ms-correlationid': str(correlationId), 'content-type': 'application/json'}
-
-    # create usage payload, or more information please refer: https://learn.microsoft.com/en-us/partner-center/marketplace/marketplace-metering-service-apis
-    usage ={ 
-                'resourceUri' : resourceId,
-                'planId' : planId,
-                'dimension' : 'pervote',
-                'quantity' : int(quantity),
-                'effectiveStartTime' : str(datetime.datetime.now())
-            }
-    print("sendCustomUsageToMeteringAPI sending usage: {0}".format(usage))
-    print("sendCustomUsageToMeteringAPI using corretion id {0}".format(correlationId))
-    resp = requests.post(url, data=json.dumps(usage), headers=headers)
-    print("sendCustomUsageToMeteringAPI response from metering API, status: {0} resp : {1}".format(resp.status_code, resp.json()))
-    return resp
-
-def getCustomUsageFromMeteringAPI():
-    # metering service production URL to get usage events already ingested, add appropriate duration
-    url = 'https://marketplaceapi.microsoft.com/api/usageEvents?api-version=2018-08-31&usageStartDate={0}'.format(str(datetime.datetime.now() + datetime.timedelta(days=-1)))
-    # generate a guid to be used as a correlation id which can be used for debugging purposes with metering service
-    correlationId = uuid.uuid4()
-
-    print("getCustomUsageFromMeteringAPI using corretion id {0}".format(correlationId))
-
-    # get MSI identity based bearer token
-    token = getMsiToken()
-    accessToken = "Bearer {0}".format(token["access_token"])
-
-    # add headers
-    headers = {'authorization': accessToken, 'x-ms-correlationid': str(correlationId), 'content-type': 'application/json'}
-    print("getCustomUsageFromMeteringAPI getting usage in last 1 days")
-    resp = requests.get(url, headers=headers)
-    print("getCustomUsageFromMeteringAPI response from metering API, status: {0} resp : {1}".format(resp.status_code, resp.json()))
-    return resp
-```
+The public [voting application](./apps/vote-app/main.py) only records
+votes. The [billing worker](../../billing-container/src/worker.py) submits its
+`pervote` meter. Both the worker and the
+[annual coordinator](../../billing-container/src/annual_billing.py) use
+[marketplace.py](../../billing-container/src/marketplace.py) for managed-identity
+authentication, request IDs, UTC event timestamps, and bounded HTTP calls.
+The [private admin application](../../billing-container/src/admin.py) does not
+register routes on the public voting application.

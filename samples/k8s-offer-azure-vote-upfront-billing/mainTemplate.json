@@ -36,6 +36,22 @@
         "app-value2": {
             "type": "String"
         },
+        "billing-admin-enabled": {
+            "type": "Bool",
+            "defaultValue": false
+        },
+        "annual-dimension": {
+            "type": "String",
+            "defaultValue": ""
+        },
+        "billing-table-endpoint": {
+            "type": "String",
+            "defaultValue": ""
+        },
+        "billing-table-name": {
+            "type": "String",
+            "defaultValue": "AnnualCharges"
+        },
         "vmSize": {
             "type": "String",
             "defaultValue": "Standard_DS2_v2",
@@ -187,7 +203,13 @@
                 "configurationSettings": {
                     "title": "[parameters('app-title')]",
                     "value1": "[parameters('app-value1')]",
-                    "value2": "[parameters('app-value2')]"
+                    "value2": "[parameters('app-value2')]",
+                    "admin.enabled": "[string(parameters('billing-admin-enabled'))]",
+                    "billing.publisher": "[variables('plan-publisher')]",
+                    "billing.offerId": "[variables('plan-offerID')]",
+                    "billing.annualDimension": "[parameters('annual-dimension')]",
+                    "billing.tableEndpoint": "[parameters('billing-table-endpoint')]",
+                    "billing.tableName": "[parameters('billing-table-name')]"
                 },
                 "configurationProtectedSettings": {
 
